@@ -1,6 +1,6 @@
 /*
  * CPC Plus / GX4000 hardware scrolling demo
- * Stage 4: simultaneous horizontal and vertical hardware scrolling.
+ * Stage 5: independently configurable horizontal and vertical scroll speeds.
  */
 
 #include <cpctelera.h>
@@ -9,6 +9,24 @@
 #define SCREEN_HEIGHT 192u
 #define SCREEN_CHARS (SCREEN_BYTES / 2u)
 #define SCREEN_ROWS (SCREEN_HEIGHT / 8u)
+
+/* Scroll distance per frame while a cursor key is held.
+ * Mode 0 pixels are twice as wide as a scanline is tall.
+ * 1 horizontal pixel and 2 scanlines give matching apparent speeds.
+ */
+#define SCROLL_X_STEP 1u
+#define SCROLL_Y_STEP 2u
+
+/* Horizontal steps must divide the four-pixel CRTC character exactly.
+ * This keeps coarse transitions aligned with the masked character.
+ * Vertical steps are limited to eight scanlines to bound edge work.
+ */
+#if SCROLL_X_STEP != 1u && SCROLL_X_STEP != 2u && SCROLL_X_STEP != 4u
+#error SCROLL_X_STEP must be 1, 2 or 4
+#endif
+#if SCROLL_Y_STEP < 1u || SCROLL_Y_STEP > 8u
+#error SCROLL_Y_STEP must be between 1 and 8
+#endif
 
 /* Mode 0: two pixels per byte, eight pixels by sixteen scanlines per cell. */
 #define CELL_BYTES 4u
@@ -163,8 +181,8 @@ static void draw_column(u16 world_char, u16 top_y) {
 /* Commit BOTH axes together so scrolling one axis preserves the other. */
 static void apply_scroll(void) {
 	u16 start = CRTC_BASE | ring_slot(g_world_char, g_world_y);
-	u8 sscr = (u8)(ASIC_SCROLL_HIDE_BORDER |
-		((g_world_y & 7u) << 4) | (g_delay << 2));
+	u8 sscr = (u8)(ASIC_SCROLL_HIDE_BORDER | ((g_world_y & 7u) << 4) |
+		       (g_delay << 2));
 
 	cpct_setCRTCReg(12, (u8)(start >> 8));
 	cpct_setCRTCReg(13, (u8)start);
@@ -179,17 +197,21 @@ static void scroll_view(i8 dx, i8 dy) {
 	u16 next_char = g_world_char;
 	u16 next_y = g_world_y;
 	u8 next_delay = g_delay;
+	u8 step;
 
-	/* Prepare the incoming scanline using the OLD horizontal origin.
-	 * It is still off-screen. Using the new origin here could overwrite
-	 * a displayed character where the circular buffer wraps a row.
+	/* Prepare every incoming scanline at the OLD horizontal origin.
+	 * All of these rows are still off-screen.
 	 */
 	if (dy > 0) {
-		++next_y;
-		draw_scanline((u16)(next_y + SCREEN_HEIGHT - 1u));
+		for (step = 0; step < SCROLL_Y_STEP; ++step) {
+			++next_y;
+			draw_scanline((u16)(next_y + SCREEN_HEIGHT - 1u));
+		}
 	} else if (dy < 0) {
-		--next_y;
-		draw_scanline(next_y);
+		for (step = 0; step < SCROLL_Y_STEP; ++step) {
+			--next_y;
+			draw_scanline(next_y);
+		}
 	}
 
 	/* Compute the new horizontal position. The ASIC delays the image
@@ -198,22 +220,22 @@ static void scroll_view(i8 dx, i8 dy) {
 	if (dx > 0) {
 		if (next_delay == 0u) {
 			++next_char;
-			next_delay = 3u;
+			next_delay = 4u - SCROLL_X_STEP;
 
 			/* The old first character is masked. Prepare the new
 			 * right column using NEW Y, including the new corner.
 			 */
-			draw_column((u16)(next_char + SCREEN_CHARS - 1u),
-				next_y);
+			draw_column(
+				(u16)(next_char + SCREEN_CHARS - 1u), next_y);
 		} else {
-			--next_delay;
+			next_delay -= SCROLL_X_STEP;
 		}
 	} else if (dx < 0) {
-		if (next_delay == 3u) {
+		if (next_delay == (4u - SCROLL_X_STEP)) {
 			--next_char;
 			next_delay = 0u;
 		} else {
-			++next_delay;
+			next_delay += SCROLL_X_STEP;
 		}
 	}
 
