@@ -1,0 +1,8 @@
+*.cdt
+*.sna
+obj/
+redist
+tmp
+bin
+out
+python
