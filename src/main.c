@@ -1,6 +1,6 @@
 /*
  * CPC Plus / GX4000 hardware scrolling demo
- * Stage 6: scrolling Mode 0 playfield and fixed Mode 1 coordinate HUD.
+ * Stage 6b: stabilised split-screen and compact red Mode 1 HUD.
  */
 
 #include <cpctelera.h>
@@ -12,10 +12,15 @@
 #define HUD_BASE 0x8000u
 #define HUD_CRTC 0x2000u
 #define HUD_SPLIT_LINE (SCREEN_HEIGHT - 1u)
+#define HUD_SEPARATOR_HEIGHT 8u
+#define HUD_FIXED_SPLIT_LINE (SCREEN_HEIGHT + HUD_SEPARATOR_HEIGHT - 1u)
+/* Restart at the second character row of the HUD buffer, after the blank
+ * separator, now with SSCR already zero. */
+#define HUD_FIXED_CRTC (HUD_CRTC + SCREEN_BYTES / 2u)
 #define HUD_IRQ_LINE SCREEN_HEIGHT
 #define RESTORE_IRQ_LINE 250u
-#define HUD_TEXT_Y 12u
-#define HUD_TEXT_X 3u
+#define HUD_TEXT_Y 16u
+#define HUD_TEXT_X 13u
 #define HUD_TEXT_LEN 19u
 
 #define ASIC_PRI (*(volatile u8 *)0x6800u)
@@ -221,7 +226,7 @@ static void draw_column(u16 world_char, u16 top_y) {
 	}
 }
 
-/* Small original 4x7 bitmap font. Each dot is doubled in both axes.
+/* Small original 4x7 bitmap font at native Mode 1 resolution.
  * 0-9, X, Y, colon, plus, minus and space.
  */
 static const u8 g_font[16][7] = {
@@ -242,9 +247,6 @@ static const u8 g_font[16][7] = {
 	{0, 0, 0, 7, 0, 0, 0}, /* - */
 	{0, 0, 0, 0, 0, 0, 0}  /* space */
 };
-
-/* Two doubled Mode 1 pixels in ink 1. */
-static const u8 g_font_pairs[4] = {0x00, 0x30, 0xC0, 0xF0};
 
 static u8 *hud_line(u8 y) {
 	return (u8 *)(HUD_BASE + ((u16)(y & 7u) << 11)
@@ -267,22 +269,14 @@ static u8 hud_font_index(char c) {
 
 static void hud_draw_char(u8 column, char c) {
 	const u8 *glyph = g_font[hud_font_index(c)];
-	u8 x = HUD_TEXT_X + column * 3u;
+	u8 x = HUD_TEXT_X + (column << 1);
 	u8 row;
 
-	for (row = 0; row < 7u; ++row) {
-		u8 pattern = glyph[row];
-		u8 left = g_font_pairs[pattern >> 2];
-		u8 right = g_font_pairs[pattern & 3u];
-		u8 y = HUD_TEXT_Y + (row << 1);
-		u8 *dst = hud_line(y) + x;
-
-		dst[0] = left;
-		dst[1] = right;
-		dst = hud_line(y + 1u) + x;
-		dst[0] = left;
-		dst[1] = right;
-	}
+	/* Each four-bit glyph row becomes four Mode 1 pixels in ink 1.
+	 * The next byte remains black, providing spacing.
+	 */
+	for (row = 0; row < 7u; ++row)
+		hud_line(HUD_TEXT_Y + row)[x] = (u8)(glyph[row] << 4);
 }
 
 /* Signed, fixed-width decimal coordinates. Avoid software division. */
@@ -330,14 +324,20 @@ static void draw_hud(void) {
 }
 
 /* Two programmable ASIC interrupts per frame. The ASIC stays mapped.
- * First interrupt: select Mode 1 during the blank HUD separator.
- * Second interrupt: restore Mode 0 in the lower border, before VSYNC.
- * No rendering, keyboard scanning or paging inside the handler.
+ * The first split selects a blank separator while scroll is still active.
+ * After clearing SSCR, schedule a second split at the end of that separator
+ * to reload the HUD address with both fine offsets already zero.
  */
 static void raster_interrupt(void) {
 	if (g_hud_phase == 0u) {
 		ASIC_SSCR = 0;
-		ASIC_PEN1 = cpctm_asicColor(15, 15, 15);
+
+		/* Definitive fixed HUD start, effective from scanline 224. */
+		ASIC_SSA_HI = (u8)(HUD_FIXED_CRTC >> 8);
+		ASIC_SSA_LO = (u8)HUD_FIXED_CRTC;
+		ASIC_SPLT = HUD_FIXED_SPLIT_LINE;
+
+		ASIC_PEN1 = cpctm_asicColor(15, 0, 0);
 		cpct_setVideoMode(1);
 		ASIC_PRI = RESTORE_IRQ_LINE;
 		g_hud_phase = 1;
@@ -345,6 +345,12 @@ static void raster_interrupt(void) {
 		cpct_setVideoMode(0);
 		ASIC_PEN1 = g_palette[1];
 		ASIC_SSCR = g_playfield_sscr;
+
+		/* Restore the first split, effective after line 215 next frame. */
+		ASIC_SSA_HI = (u8)(HUD_CRTC >> 8);
+		ASIC_SSA_LO = (u8)HUD_CRTC;
+		ASIC_SPLT = HUD_SPLIT_LINE;
+
 		ASIC_PRI = HUD_IRQ_LINE;
 		g_hud_phase = 0;
 	}
