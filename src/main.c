@@ -6,7 +6,10 @@
 #include <cpctelera.h>
 
 #define SCREEN_BYTES 64u
-#define SCREEN_HEIGHT 192u
+
+// #define SCREEN_HEIGHT 192u
+#define SCREEN_HEIGHT 248u
+
 #define SCREEN_CHARS (SCREEN_BYTES / 2u)
 #define SCREEN_ROWS (SCREEN_HEIGHT / 8u)
 
@@ -300,7 +303,11 @@ static void initialise(void) {
 	cpct_waitVSYNCStart();
 	cpct_setCRTCReg(1, SCREEN_CHARS);
 	cpct_setCRTCReg(2, 42); /* Re-centre the 32-character display. */
-	cpct_setCRTCReg(6, SCREEN_ROWS);
+
+	// cpct_setCRTCReg(6, SCREEN_ROWS);
+	cpct_setCRTCReg(6, SCREEN_ROWS); // 31 character rows
+	cpct_setCRTCReg(7, 33);		 // Re-centre vertically
+
 	cpct_setCRTCReg(9, 7);	   /* Eight scanlines per character row. */
 	cpct_setCRTCReg(12, 0x30); /* Video RAM at 0xC000. */
 	cpct_setCRTCReg(13, 0x00);
