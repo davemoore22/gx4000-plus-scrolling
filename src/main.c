@@ -763,6 +763,12 @@ static void scroll_view(i8 dx, i8 dy) {
  */
 static void initialise(void) {
 
+	g_world_char = 0;
+	g_world_y = 0;
+	g_delay = 0;
+	g_hud_phase = 0;
+	g_playfield_sscr = ASIC_SCROLL_HIDE_BORDER;
+
 	cpct_disableFirmware();
 	cpct_setVideoMode(0);
 
@@ -826,6 +832,9 @@ void main(void) {
 	cpct_waitVSYNCStart();
 	cpct_asicPageConnect();
 	cpct_asicSetPalette(g_palette, 16);
+
+	/* Synchronise the initial CRTC address and cached ASIC scroll state. */
+	apply_scroll();
 
 	ASIC_SSA_HI = (u8)(HUD_CRTC >> 8);
 	ASIC_SSA_LO = (u8)HUD_CRTC;
