@@ -1,15 +1,29 @@
 /*
  * CPC Plus / GX4000 hardware scrolling demo
- * Stage 5: independently configurable horizontal and vertical scroll speeds.
+ * Stage 6: scrolling Mode 0 playfield and fixed Mode 1 coordinate HUD.
  */
 
 #include <cpctelera.h>
 
 #define SCREEN_BYTES 64u
+#define SCREEN_HEIGHT 216u /* Playfield only. */
+#define DISPLAY_HEIGHT 248u
+#define HUD_HEIGHT (DISPLAY_HEIGHT - SCREEN_HEIGHT)
+#define HUD_BASE 0x8000u
+#define HUD_CRTC 0x2000u
+#define HUD_SPLIT_LINE (SCREEN_HEIGHT - 1u)
+#define HUD_IRQ_LINE SCREEN_HEIGHT
+#define RESTORE_IRQ_LINE 250u
+#define HUD_TEXT_Y 12u
+#define HUD_TEXT_X 3u
+#define HUD_TEXT_LEN 19u
 
-// #define SCREEN_HEIGHT 192u
-#define SCREEN_HEIGHT 248u
-
+#define ASIC_PRI (*(volatile u8 *)0x6800u)
+#define ASIC_SPLT (*(volatile u8 *)0x6801u)
+#define ASIC_SSA_HI (*(volatile u8 *)0x6802u)
+#define ASIC_SSA_LO (*(volatile u8 *)0x6803u)
+#define ASIC_SSCR (*(volatile u8 *)0x6804u)
+#define ASIC_PEN1 (*(volatile u16 *)0x6402u)
 #define SCREEN_CHARS (SCREEN_BYTES / 2u)
 #define SCREEN_ROWS (SCREEN_HEIGHT / 8u)
 
@@ -43,6 +57,9 @@
 static u16 g_world_char = 0;
 static u16 g_world_y = 0; /* Vertical position in scanlines. */
 static u8 g_delay = 0;
+static volatile u8 g_playfield_sscr = ASIC_SCROLL_HIDE_BORDER;
+static volatile u8 g_hud_phase = 0;
+static char g_hud_previous[HUD_TEXT_LEN];
 
 /* Pen 0 is the outline, pens 1-14 are shades and pen 15 is the highlight. */
 static const u16 g_palette[16] = {cpctm_asicColor(0, 0, 0),
@@ -123,42 +140,34 @@ static u16 ring_slot(u16 world_char, u16 world_y) {
  * The incoming row can be drawn before VSYNC, while it is still off-screen.
  */
 static void draw_scanline(u16 world_y) {
-
 	u16 world_char = g_world_char;
 	u16 slot = ring_slot(world_char, world_y) << 1;
 	u16 bank = VIDEO_BASE | ((u16)(world_y & 7u) << 11);
-
 	u8 local_y = (u8)(world_y & 15u);
 	u16 cell_y = world_y >> 4;
-
 	u8 solid = 0;
 	u8 edge = 0;
 	u8 column;
 
 	for (column = 0; column < SCREEN_CHARS; ++column) {
-
 		if (column == 0 || !(world_char & 1u)) {
-
 			if (local_y == 0) {
 				solid = 0;
 				edge = 0;
 			} else {
-				u8 pen = local_y == 1
-						 ? 15u
-						 : grid_pen((world_char &
-								    0x7FFFu) >>
-								    1,
-							   cell_y);
+				u8 pen = local_y == 1u ? 15u :
+					grid_pen((world_char & 0x7FFFu) >> 1, cell_y);
 
 				solid = cpct_px2byteM0(pen, pen);
 				edge = cpct_px2byteM0(0, pen);
 			}
 		}
 
-		u8 *dst = (u8 *)(bank | slot);
-
-		dst[0] = (world_char & 1u) ? solid : edge;
-		dst[1] = solid;
+		{
+			u8 *dst = (u8 *)(bank | slot);
+			dst[0] = (world_char & 1u) ? solid : edge;
+			dst[1] = solid;
+		}
 
 		slot = (slot + 2u) & 0x07FFu;
 		++world_char;
@@ -212,18 +221,146 @@ static void draw_column(u16 world_char, u16 top_y) {
 	}
 }
 
+/* Small original 4x7 bitmap font. Each dot is doubled in both axes.
+ * 0-9, X, Y, colon, plus, minus and space.
+ */
+static const u8 g_font[16][7] = {
+	{6, 9, 9, 9, 9, 9, 6},
+	{2, 6, 2, 2, 2, 2, 7},
+	{6, 9, 1, 2, 4, 8, 15},
+	{14, 1, 1, 6, 1, 1, 14},
+	{2, 6, 10, 10, 15, 2, 2},
+	{15, 8, 8, 14, 1, 1, 14},
+	{6, 8, 8, 14, 9, 9, 6},
+	{15, 1, 2, 2, 4, 4, 4},
+	{6, 9, 9, 6, 9, 9, 6},
+	{6, 9, 9, 7, 1, 1, 6},
+	{9, 9, 6, 6, 6, 9, 9}, /* X */
+	{9, 9, 6, 2, 2, 2, 2}, /* Y */
+	{0, 2, 2, 0, 2, 2, 0}, /* : */
+	{0, 2, 2, 7, 2, 2, 0}, /* + */
+	{0, 0, 0, 7, 0, 0, 0}, /* - */
+	{0, 0, 0, 0, 0, 0, 0}  /* space */
+};
+
+/* Two doubled Mode 1 pixels in ink 1. */
+static const u8 g_font_pairs[4] = {0x00, 0x30, 0xC0, 0xF0};
+
+static u8 *hud_line(u8 y) {
+	return (u8 *)(HUD_BASE + ((u16)(y & 7u) << 11)
+		+ ((u16)(y >> 3) << 6));
+}
+
+static u8 hud_font_index(char c) {
+	if (c >= '0' && c <= '9')
+		return (u8)(c - '0');
+
+	switch (c) {
+	case 'X': return 10u;
+	case 'Y': return 11u;
+	case ':': return 12u;
+	case '+': return 13u;
+	case '-': return 14u;
+	default:  return 15u;
+	}
+}
+
+static void hud_draw_char(u8 column, char c) {
+	const u8 *glyph = g_font[hud_font_index(c)];
+	u8 x = HUD_TEXT_X + column * 3u;
+	u8 row;
+
+	for (row = 0; row < 7u; ++row) {
+		u8 pattern = glyph[row];
+		u8 left = g_font_pairs[pattern >> 2];
+		u8 right = g_font_pairs[pattern & 3u];
+		u8 y = HUD_TEXT_Y + (row << 1);
+		u8 *dst = hud_line(y) + x;
+
+		dst[0] = left;
+		dst[1] = right;
+		dst = hud_line(y + 1u) + x;
+		dst[0] = left;
+		dst[1] = right;
+	}
+}
+
+/* Signed, fixed-width decimal coordinates. Avoid software division. */
+static void hud_number(char *out, i32 value) {
+	static const u32 place[6] = {
+		100000UL, 10000UL, 1000UL, 100UL, 10UL, 1UL
+	};
+	u32 magnitude;
+	u8 i;
+
+	*out++ = value < 0 ? '-' : '+';
+	magnitude = value < 0 ? (u32)(-value) : (u32)value;
+
+	for (i = 0; i < 6u; ++i) {
+		u8 digit = 0;
+		while (magnitude >= place[i]) {
+			magnitude -= place[i];
+			++digit;
+		}
+		*out++ = (char)('0' + digit);
+	}
+}
+
+/* Only redraw glyphs whose values have actually changed. */
+static void draw_hud(void) {
+	char text[HUD_TEXT_LEN];
+	i32 x = (i32)(i16)g_world_char * 4L - g_delay;
+	i32 y = (i32)(i16)g_world_y;
+	u8 i;
+
+	text[0] = 'X';
+	text[1] = ':';
+	hud_number(text + 2, x);
+	text[9] = ' ';
+	text[10] = 'Y';
+	text[11] = ':';
+	hud_number(text + 12, y);
+
+	for (i = 0; i < HUD_TEXT_LEN; ++i) {
+		if (text[i] != g_hud_previous[i]) {
+			hud_draw_char(i, text[i]);
+			g_hud_previous[i] = text[i];
+		}
+	}
+}
+
+/* Two programmable ASIC interrupts per frame. The ASIC stays mapped.
+ * First interrupt: select Mode 1 during the blank HUD separator.
+ * Second interrupt: restore Mode 0 in the lower border, before VSYNC.
+ * No rendering, keyboard scanning or paging inside the handler.
+ */
+static void raster_interrupt(void) {
+	if (g_hud_phase == 0u) {
+		ASIC_SSCR = 0;
+		ASIC_PEN1 = cpctm_asicColor(15, 15, 15);
+		cpct_setVideoMode(1);
+		ASIC_PRI = RESTORE_IRQ_LINE;
+		g_hud_phase = 1;
+	} else {
+		cpct_setVideoMode(0);
+		ASIC_PEN1 = g_palette[1];
+		ASIC_SSCR = g_playfield_sscr;
+		ASIC_PRI = HUD_IRQ_LINE;
+		g_hud_phase = 0;
+	}
+}
+
 /* Commit BOTH axes together so scrolling one axis preserves the other. */
 static void apply_scroll(void) {
 	u16 start = CRTC_BASE | ring_slot(g_world_char, g_world_y);
-	u8 sscr = (u8)(ASIC_SCROLL_HIDE_BORDER | ((g_world_y & 7u) << 4) |
-		       (g_delay << 2));
+	u8 sscr = (u8)(ASIC_SCROLL_HIDE_BORDER |
+		((g_world_y & 7u) << 4) | (g_delay << 2));
 
 	cpct_setCRTCReg(12, (u8)(start >> 8));
 	cpct_setCRTCReg(13, (u8)start);
 
-	cpct_asicPageConnect();
-	*ASIC_SSCR_ADRESS = sscr;
-	cpct_asicPageDisconnect();
+	g_playfield_sscr = sscr;
+	ASIC_SSCR = sscr;
 }
 
 /* Prepare both axes, then commit both together at the next VSYNC. */
@@ -259,8 +396,8 @@ static void scroll_view(i8 dx, i8 dy) {
 			/* The old first character is masked. Prepare the new
 			 * right column using NEW Y, including the new corner.
 			 */
-			draw_column(
-				(u16)(next_char + SCREEN_CHARS - 1u), next_y);
+			draw_column((u16)(next_char + SCREEN_CHARS - 1u),
+				next_y);
 		} else {
 			next_delay -= SCROLL_X_STEP;
 		}
@@ -290,6 +427,8 @@ static void scroll_view(i8 dx, i8 dy) {
 		 */
 		if (redraw_left)
 			draw_column(g_world_char, g_world_y);
+
+		draw_hud();
 	}
 }
 
@@ -303,11 +442,8 @@ static void initialise(void) {
 	cpct_waitVSYNCStart();
 	cpct_setCRTCReg(1, SCREEN_CHARS);
 	cpct_setCRTCReg(2, 42); /* Re-centre the 32-character display. */
-
-	// cpct_setCRTCReg(6, SCREEN_ROWS);
-	cpct_setCRTCReg(6, SCREEN_ROWS); // 31 character rows
-	cpct_setCRTCReg(7, 33);		 // Re-centre vertically
-
+	cpct_setCRTCReg(6, DISPLAY_HEIGHT / 8u);
+	cpct_setCRTCReg(7, 33); /* 248-line PAL display. */
 	cpct_setCRTCReg(9, 7);	   /* Eight scanlines per character row. */
 	cpct_setCRTCReg(12, 0x30); /* Video RAM at 0xC000. */
 	cpct_setCRTCReg(13, 0x00);
@@ -315,8 +451,10 @@ static void initialise(void) {
 	cpct_asicUnlock();
 	cpct_asicPageConnect();
 
-	/* Mask the first character throughout scrolling. */
-	*ASIC_SSCR_ADRESS = ASIC_SCROLL_HIDE_BORDER;
+	/* Start in Mode 0 with split/PRI disabled until both buffers are ready. */
+	ASIC_PRI = 0;
+	ASIC_SPLT = 0;
+	ASIC_SSCR = ASIC_SCROLL_HIDE_BORDER;
 
 	/* Keep the display black while the initial grid is constructed. */
 	for (pen = 0; pen < 16; ++pen)
@@ -325,18 +463,33 @@ static void initialise(void) {
 
 	cpct_asicPageDisconnect();
 
-	/* Clear all 16 KB, including the presently undisplayed buffer space. */
+	/* Clear the playfield ring and just the displayed HUD raster areas.
+	 * The HUD uses 256 bytes in each of eight 2 KB raster banks.
+	 */
 	cpct_memset((void *)VIDEO_BASE, 0, 0x4000);
+	for (pen = 0; pen < 8u; ++pen)
+		cpct_memset((void *)(HUD_BASE + ((u16)pen << 11)),
+			0, (HUD_HEIGHT / 8u) * SCREEN_BYTES);
 }
 
 void main(void) {
 	initialise();
 	draw_grid();
+	cpct_memset(g_hud_previous, 0, HUD_TEXT_LEN);
+	draw_hud();
 
+	/* Start the raster sequence in vertical blank. Keep the ASIC paged
+	 * thereafter: code, data and stack must stay out of 0x4000-0x7FFF.
+	 */
 	cpct_waitVSYNCStart();
 	cpct_asicPageConnect();
 	cpct_asicSetPalette(g_palette, 16);
-	cpct_asicPageDisconnect();
+
+	ASIC_SSA_HI = (u8)(HUD_CRTC >> 8);
+	ASIC_SSA_LO = (u8)HUD_CRTC;
+	ASIC_SPLT = HUD_SPLIT_LINE;
+	ASIC_PRI = HUD_IRQ_LINE;
+	cpct_setInterruptHandler(raster_interrupt);
 
 	while (1) {
 		i8 direction = 0;
