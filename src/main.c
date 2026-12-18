@@ -849,13 +849,20 @@ void main(void) {
 
 		cpct_scanKeyboard_f();
 
-		if (cpct_isKeyPressed(Key_CursorRight))
+		if (cpct_isKeyPressed(Key_CursorRight) ||
+			cpct_isKeyPressed(Joy0_Right))
 			++horizontal;
-		if (cpct_isKeyPressed(Key_CursorLeft))
+
+		if (cpct_isKeyPressed(Key_CursorLeft) ||
+			cpct_isKeyPressed(Joy0_Left))
 			--horizontal;
-		if (cpct_isKeyPressed(Key_CursorDown))
+
+		if (cpct_isKeyPressed(Key_CursorDown) ||
+			cpct_isKeyPressed(Joy0_Down))
 			++vertical;
-		if (cpct_isKeyPressed(Key_CursorUp))
+
+		if (cpct_isKeyPressed(Key_CursorUp) ||
+			cpct_isKeyPressed(Joy0_Up))
 			--vertical;
 
 		scroll_view(horizontal, vertical);
