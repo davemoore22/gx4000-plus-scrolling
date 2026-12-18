@@ -1,6 +1,6 @@
 /*
  * CPC Plus / GX4000 hardware scrolling demo
- * Stage 2: continuous horizontal hardware scrolling.
+ * Stage 3: continuous horizontal and vertical hardware scrolling.
  */
 
 #include <cpctelera.h>
@@ -20,6 +20,7 @@
 
 /* World position in CRTC characters, independent of the VRAM offset. */
 static u16 g_world_char = 0;
+static u16 g_world_y = 0; /* Vertical position in scanlines. */
 static u8 g_delay = 0;
 
 /* Pen 0 is the outline, pens 1-14 are shades and pen 15 is the highlight. */
@@ -90,27 +91,50 @@ static void draw_grid(void) {
 	}
 }
 
+/* Resolve a world position to a character slot in the 16 KB ring.
+ * The character-row stride is 32 words (64 bytes).
+ */
+static u16 ring_slot(u16 world_char, u16 world_y) {
+	return (world_char + ((world_y >> 3) << 5)) & CRTC_RING_MASK;
+}
+
+/* Draw a single world scanline; wrap within the selected 2 KB raster bank.
+ * The incoming row can be drawn before VSYNC, while it is still off-screen.
+ */
+static void draw_scanline(u16 world_y) {
+	u16 world_x = (u16)(g_world_char << 1);
+	u16 slot = ring_slot(g_world_char, world_y) << 1;
+	u16 bank = VIDEO_BASE | ((u16)(world_y & 7u) << 11);
+	u8 x;
+
+	for (x = 0; x < SCREEN_BYTES; ++x) {
+		*((u8 *)(bank | slot)) = grid_byte((u16)(world_x + x), world_y);
+		slot = (slot + 1u) & 0x07FFu;
+	}
+}
+
 /* Draw one four-pixel-wide CRTC character column into the circular buffer.
- * One character occupies two bytes on each of the eight raster banks.
+ * Include partial character rows when the viewport is vertically scrolled.
  */
 static void draw_column(u16 world_char) {
 	u16 world_x = (u16)(world_char << 1);
-	u16 slot = world_char & CRTC_RING_MASK;
+	u16 start_y = g_world_y & 0xFFF8u;
+	u16 slot = ring_slot(world_char, start_y);
+	u8 rows = SCREEN_ROWS + ((g_world_y & 7u) != 0u);
 	u8 row;
 	u8 hi0 = grid_byte(world_x, 1u);
 	u8 hi1 = grid_byte((u16)(world_x + 1u), 1u);
 
-	for (row = 0; row < SCREEN_ROWS; ++row) {
-		u8 y = (u8)(row << 3);
+	for (row = 0; row < rows; ++row) {
+		u16 y = (u16)(start_y + ((u16)row << 3));
 		u8 b0 = grid_byte(world_x, (u16)(y + 2u));
 		u8 b1 = grid_byte((u16)(world_x + 1u), (u16)(y + 2u));
 		u16 addr = VIDEO_BASE + (slot << 1);
 		u8 raster = 0;
 		u8 *dst;
 
-		/* The first two rasters of each sixteen-line cell are its
-		 * edges. */
-		if (!(row & 1u)) {
+		/* Use the world row, rather than its screen-relative index. */
+		if (!(y & 8u)) {
 			dst = (u8 *)addr;
 			dst[0] = 0;
 			dst[1] = 0;
@@ -136,8 +160,22 @@ static void draw_column(u16 world_char) {
 	}
 }
 
-/* The CRTC scrolls in four-pixel steps; SSCR delays the image to the right
- * by 0-3 Mode 0 pixels. Together they provide signed one-pixel motion.
+/* Commit BOTH axes together so scrolling one axis preserves the other. */
+static void apply_scroll(void) {
+	u16 start = CRTC_BASE | ring_slot(g_world_char, g_world_y);
+	u8 sscr = (u8)(ASIC_SCROLL_HIDE_BORDER |
+		((g_world_y & 7u) << 4) | (g_delay << 2));
+
+	cpct_setCRTCReg(12, (u8)(start >> 8));
+	cpct_setCRTCReg(13, (u8)start);
+
+	cpct_asicPageConnect();
+	*ASIC_SSCR_ADRESS = sscr;
+	cpct_asicPageDisconnect();
+}
+
+/* The CRTC moves four pixels per character; the ASIC delays horizontally
+ * by 0-3 Mode 0 pixels.
  */
 static void scroll_horizontal(i8 direction) {
 	u8 coarse_changed = 0;
@@ -160,21 +198,23 @@ static void scroll_horizontal(i8 direction) {
 		}
 	}
 
-	/* Commit the display registers at VSYNC, before drawing the new edge.
-	 */
-	if (coarse_changed) {
-		u16 start = CRTC_BASE | (g_world_char & CRTC_RING_MASK);
-		cpct_setCRTCReg(12, (u8)(start >> 8));
-		cpct_setCRTCReg(13, (u8)start);
-	}
+	apply_scroll();
 
-	cpct_asicPageConnect();
-	*ASIC_SSCR_ADRESS = (u8)(ASIC_SCROLL_HIDE_BORDER | (g_delay << 2));
-	cpct_asicPageDisconnect();
-
-	/* Update only the column entering the new CRTC window. */
+	/* The incoming left column is hidden at this transition. */
 	if (coarse_changed && direction < 0)
 		draw_column(g_world_char);
+}
+
+/* The ASIC advances vertically by 0-7 scanlines; every eighth scanline
+ * moves the CRTC start by a character row automatically via ring_slot().
+ */
+static void scroll_vertical(i8 direction) {
+	if (direction > 0)
+		++g_world_y;
+	else
+		--g_world_y;
+
+	apply_scroll();
 }
 
 static void initialise(void) {
@@ -220,6 +260,7 @@ void main(void) {
 
 	while (1) {
 		i8 direction = 0;
+		i8 vertical = 0;
 
 		cpct_scanKeyboard_f();
 
@@ -227,13 +268,28 @@ void main(void) {
 			++direction;
 		if (cpct_isKeyPressed(Key_CursorLeft))
 			--direction;
+		if (cpct_isKeyPressed(Key_CursorDown))
+			++vertical;
+		if (cpct_isKeyPressed(Key_CursorUp))
+			--vertical;
 
-		if (direction > 0 && g_delay == 0u)
-			draw_column((u16)(g_world_char + SCREEN_CHARS));
+		/* Stage 3: one axis per frame, horizontal takes priority.
+		 * Prepare the incoming edge before changing the display.
+		 */
+		if (direction) {
+			if (direction > 0 && g_delay == 0u)
+				draw_column((u16)(g_world_char + SCREEN_CHARS));
+		} else if (vertical > 0) {
+			draw_scanline((u16)(g_world_y + SCREEN_HEIGHT));
+		} else if (vertical < 0) {
+			draw_scanline((u16)(g_world_y - 1u));
+		}
 
 		cpct_waitVSYNCStart();
 
 		if (direction)
 			scroll_horizontal(direction);
+		else if (vertical)
+			scroll_vertical(vertical);
 	}
 }
