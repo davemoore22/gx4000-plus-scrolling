@@ -212,11 +212,11 @@ static const u16 g_palette[16] = {cpctm_asicColor(0, 0, 0),
  */
 static u8 grid_pen(u16 cell_x, u16 cell_y) {
 
+	/* Could get rid of multiply here by using shifts */
 	u16 hash = (cell_x * 13u) ^ (cell_y * 29u);
-	u8 pen;
 
 	hash ^= hash >> 4;
-	pen = (u8)(hash & 15u);
+	u8 pen = (u8)(hash & 15u);
 
 	if (pen == 0u)
 		return 1u;
@@ -240,12 +240,11 @@ static u8 grid_byte(u16 x, u16 y) {
 
 	u8 local_x = (u8)(x & (CELL_BYTES - 1u));
 	u8 local_y = (u8)(y & (CELL_HEIGHT - 1u));
-	u8 pen;
 
 	if (local_y == 0u)
 		return 0u;
 
-	pen = local_y == 1u ? 15u : grid_pen(x >> 2, y >> 4);
+	u8 pen = local_y == 1u ? 15u : grid_pen(x >> 2, y >> 4);
 
 	if (local_x == 0u)
 		return cpct_px2byteM0(0u, pen);
@@ -278,13 +277,10 @@ static u8 *screen_line(u8 y) {
  */
 static void draw_grid(void) {
 
-	u8 y;
-	u8 x;
-
-	for (y = 0; y < SCREEN_HEIGHT; ++y) {
+	for (u8 y = 0; y < SCREEN_HEIGHT; ++y) {
 		u8 *dst = screen_line(y);
 
-		for (x = 0; x < SCREEN_BYTES; ++x)
+		for (u8 x = 0; x < SCREEN_BYTES; ++x)
 			*dst++ = grid_byte(x, y);
 	}
 }
@@ -334,9 +330,8 @@ static void draw_scanline(u16 world_y) {
 	u16 cell_y = world_y >> 4;
 	u8 solid = 0;
 	u8 edge = 0;
-	u8 column;
 
-	for (column = 0; column < SCREEN_CHARS; ++column) {
+	for (u8 column = 0; column < SCREEN_CHARS; ++column) {
 		if (column == 0 || !(world_char & 1u)) {
 			if (local_y == 0) {
 				solid = 0;
@@ -389,11 +384,11 @@ static void draw_column(u16 world_char, u16 top_y) {
 	u16 start_y = top_y & 0xFFF8u;
 	u16 slot = ring_slot(world_char, start_y);
 	u8 rows = SCREEN_ROWS + ((top_y & 7u) != 0u);
-	u8 row;
 	u8 hi0 = grid_byte(world_x, 1u);
 	u8 hi1 = grid_byte((u16)(world_x + 1u), 1u);
 
-	for (row = 0; row < rows; ++row) {
+	for (u8 row = 0; row < rows; ++row) {
+
 		u16 y = (u16)(start_y + ((u16)row << 3));
 		u8 b0 = grid_byte(world_x, (u16)(y + 2u));
 		u8 b1 = grid_byte((u16)(world_x + 1u), (u16)(y + 2u));
@@ -403,6 +398,7 @@ static void draw_column(u16 world_char, u16 top_y) {
 
 		/* Use the world row, rather than its screen-relative index. */
 		if (!(y & 8u)) {
+
 			dst = (u8 *)addr;
 			dst[0] = 0;
 			dst[1] = 0;
@@ -417,6 +413,7 @@ static void draw_column(u16 world_char, u16 top_y) {
 		}
 
 		while (raster < 8u) {
+
 			dst = (u8 *)addr;
 			dst[0] = b0;
 			dst[1] = b1;
@@ -467,6 +464,7 @@ static u8 *hud_line(u8 y) {
  * Unexpected characters are mapped to the blank glyph.
  */
 static u8 hud_font_index(char c) {
+
 	if (c >= '0' && c <= '9')
 		return (u8)(c - '0');
 
@@ -493,15 +491,16 @@ static u8 hud_font_index(char c) {
  * The font uses three palette pens for a vertical colour gradient.
  */
 static void hud_draw_char(u8 column, char c) {
+
 	const u8 *glyph = g_font[hud_font_index(c)];
 	u8 x = HUD_TEXT_X + (column << 1);
-	u8 row;
 
 	/*
 	 * A three-band vertical gradient, using all three Mode 1 text inks.
 	 * Pen 1: high nibble; pen 2: low nibble; pen 3: both nibbles.
 	 */
-	for (row = 0; row < 7u; ++row) {
+	for (u8 row = 0; row < 7u; ++row) {
+
 		u8 pattern = glyph[row];
 		u8 packed;
 
@@ -527,13 +526,11 @@ static void hud_number(char *out, i32 value) {
 
 	static const u32 place[6] = {
 		100000UL, 10000UL, 1000UL, 100UL, 10UL, 1UL};
-	u32 magnitude;
-	u8 i;
 
 	*out++ = value < 0 ? '-' : '+';
-	magnitude = value < 0 ? (u32)(-value) : (u32)value;
+	u32 magnitude = value < 0 ? (u32)(-value) : (u32)value;
 
-	for (i = 0; i < 6u; ++i) {
+	for (u8 i = 0; i < 6u; ++i) {
 		u8 digit = 0;
 		while (magnitude >= place[i]) {
 			magnitude -= place[i];
@@ -552,9 +549,10 @@ static void hud_number(char *out, i32 value) {
 static void draw_hud(void) {
 
 	char text[HUD_TEXT_LEN];
+
+	/* Again, a shift here would be nice */
 	i32 x = (i32)(i16)g_world_char * 4L - g_delay;
 	i32 y = (i32)(i16)g_world_y;
-	u8 i;
 
 	text[0] = 'X';
 	text[1] = ':';
@@ -564,7 +562,7 @@ static void draw_hud(void) {
 	text[11] = ':';
 	hud_number(text + 12, y);
 
-	for (i = 0; i < HUD_TEXT_LEN; ++i) {
+	for (u8 i = 0; i < HUD_TEXT_LEN; ++i) {
 		if (text[i] != g_hud_previous[i]) {
 			hud_draw_char(i, text[i]);
 			g_hud_previous[i] = text[i];
@@ -679,22 +677,25 @@ static void apply_scroll(void) {
  * the old display. Both axes are committed in a single update sequence.
  */
 static void scroll_view(i8 dx, i8 dy) {
+
 	u16 next_char = g_world_char;
 	u16 next_y = g_world_y;
 	u8 next_delay = g_delay;
-	u8 step;
 
 	/*
 	 * Prepare every incoming scanline at the OLD horizontal origin.
 	 * All of these rows are still off-screen.
 	 */
 	if (dy > 0) {
-		for (step = 0; step < SCROLL_Y_STEP; ++step) {
+
+		for (u8 step = 0; step < SCROLL_Y_STEP; ++step) {
 			++next_y;
 			draw_scanline((u16)(next_y + SCREEN_HEIGHT - 1u));
 		}
+
 	} else if (dy < 0) {
-		for (step = 0; step < SCROLL_Y_STEP; ++step) {
+
+		for (u8 step = 0; step < SCROLL_Y_STEP; ++step) {
 			--next_y;
 			draw_scanline(next_y);
 		}
@@ -705,7 +706,9 @@ static void scroll_view(i8 dx, i8 dy) {
 	 * Mode 0 pixels, while the CRTC advances in four-pixel steps.
 	 */
 	if (dx > 0) {
+
 		if (next_delay == 0u) {
+
 			++next_char;
 			next_delay = 4u - SCROLL_X_STEP;
 
@@ -715,21 +718,22 @@ static void scroll_view(i8 dx, i8 dy) {
 			 */
 			draw_column(
 				(u16)(next_char + SCREEN_CHARS - 1u), next_y);
-		} else {
+		} else
 			next_delay -= SCROLL_X_STEP;
-		}
+
 	} else if (dx < 0) {
+
 		if (next_delay == (4u - SCROLL_X_STEP)) {
 			--next_char;
 			next_delay = 0u;
-		} else {
+		} else
 			next_delay += SCROLL_X_STEP;
-		}
 	}
 
 	cpct_waitVSYNCStart();
 
 	if (dx || dy) {
+
 		u8 redraw_left = (dx < 0 && next_char != g_world_char);
 
 		g_world_char = next_char;
@@ -785,6 +789,7 @@ static void initialise(void) {
 	/* Keep the display black while the initial grid is constructed. */
 	for (u8 pen = 0; pen < 16; ++pen)
 		cpct_asicSetPalColour(pen, 0);
+
 	cpct_asicSetBorder(0);
 
 	cpct_asicPageDisconnect();
@@ -796,7 +801,8 @@ static void initialise(void) {
 	cpct_memset((void *)VIDEO_BASE, 0, 0x4000);
 	for (u8 pen = 0; pen < 8u; ++pen)
 		cpct_memset((void *)(HUD_BASE + ((u16)pen << 11)), 0,
-			(HUD_HEIGHT / 8u) * SCREEN_BYTES);
+			(HUD_HEIGHT / 8u) *
+				SCREEN_BYTES); /* Maybe use shift here */
 }
 
 /*
@@ -828,6 +834,7 @@ void main(void) {
 	cpct_setInterruptHandler(raster_interrupt);
 
 	while (1) {
+
 		i8 horizontal = 0;
 		i8 vertical = 0;
 
