@@ -1,6 +1,6 @@
 /*
  * CPC Plus / GX4000 hardware scrolling demo
- * Stage 3: continuous horizontal and vertical hardware scrolling.
+ * Stage 4: simultaneous horizontal and vertical hardware scrolling.
  */
 
 #include <cpctelera.h>
@@ -116,11 +116,11 @@ static void draw_scanline(u16 world_y) {
 /* Draw one four-pixel-wide CRTC character column into the circular buffer.
  * Include partial character rows when the viewport is vertically scrolled.
  */
-static void draw_column(u16 world_char) {
+static void draw_column(u16 world_char, u16 top_y) {
 	u16 world_x = (u16)(world_char << 1);
-	u16 start_y = g_world_y & 0xFFF8u;
+	u16 start_y = top_y & 0xFFF8u;
 	u16 slot = ring_slot(world_char, start_y);
-	u8 rows = SCREEN_ROWS + ((g_world_y & 7u) != 0u);
+	u8 rows = SCREEN_ROWS + ((top_y & 7u) != 0u);
 	u8 row;
 	u8 hi0 = grid_byte(world_x, 1u);
 	u8 hi1 = grid_byte((u16)(world_x + 1u), 1u);
@@ -174,47 +174,67 @@ static void apply_scroll(void) {
 	cpct_asicPageDisconnect();
 }
 
-/* The CRTC moves four pixels per character; the ASIC delays horizontally
- * by 0-3 Mode 0 pixels.
- */
-static void scroll_horizontal(i8 direction) {
-	u8 coarse_changed = 0;
+/* Prepare both axes, then commit both together at the next VSYNC. */
+static void scroll_view(i8 dx, i8 dy) {
+	u16 next_char = g_world_char;
+	u16 next_y = g_world_y;
+	u8 next_delay = g_delay;
 
-	if (direction > 0) {
-		if (g_delay == 0u) {
-			++g_world_char;
-			g_delay = 3u;
-			coarse_changed = 1;
+	/* Prepare the incoming scanline using the OLD horizontal origin.
+	 * It is still off-screen. Using the new origin here could overwrite
+	 * a displayed character where the circular buffer wraps a row.
+	 */
+	if (dy > 0) {
+		++next_y;
+		draw_scanline((u16)(next_y + SCREEN_HEIGHT - 1u));
+	} else if (dy < 0) {
+		--next_y;
+		draw_scanline(next_y);
+	}
+
+	/* Compute the new horizontal position. The ASIC delays the image
+	 * by 0-3 Mode 0 pixels, while the CRTC advances in four-pixel steps.
+	 */
+	if (dx > 0) {
+		if (next_delay == 0u) {
+			++next_char;
+			next_delay = 3u;
+
+			/* The old first character is masked. Prepare the new
+			 * right column using NEW Y, including the new corner.
+			 */
+			draw_column((u16)(next_char + SCREEN_CHARS - 1u),
+				next_y);
 		} else {
-			--g_delay;
+			--next_delay;
 		}
-	} else {
-		if (g_delay == 3u) {
-			--g_world_char;
-			g_delay = 0u;
-			coarse_changed = 1;
+	} else if (dx < 0) {
+		if (next_delay == 3u) {
+			--next_char;
+			next_delay = 0u;
 		} else {
-			++g_delay;
+			++next_delay;
 		}
 	}
 
-	apply_scroll();
+	cpct_waitVSYNCStart();
 
-	/* The incoming left column is hidden at this transition. */
-	if (coarse_changed && direction < 0)
-		draw_column(g_world_char);
-}
+	if (dx || dy) {
+		u8 redraw_left = (dx < 0 && next_char != g_world_char);
 
-/* The ASIC advances vertically by 0-7 scanlines; every eighth scanline
- * moves the CRTC start by a character row automatically via ring_slot().
- */
-static void scroll_vertical(i8 direction) {
-	if (direction > 0)
-		++g_world_y;
-	else
-		--g_world_y;
+		g_world_char = next_char;
+		g_world_y = next_y;
+		g_delay = next_delay;
 
-	apply_scroll();
+		apply_scroll();
+
+		/* The new left character is masked at this transition.
+		 * Drawing now completes the corner without corrupting
+		 * the previously visible right edge.
+		 */
+		if (redraw_left)
+			draw_column(g_world_char, g_world_y);
+	}
 }
 
 static void initialise(void) {
@@ -273,23 +293,6 @@ void main(void) {
 		if (cpct_isKeyPressed(Key_CursorUp))
 			--vertical;
 
-		/* Stage 3: one axis per frame, horizontal takes priority.
-		 * Prepare the incoming edge before changing the display.
-		 */
-		if (direction) {
-			if (direction > 0 && g_delay == 0u)
-				draw_column((u16)(g_world_char + SCREEN_CHARS));
-		} else if (vertical > 0) {
-			draw_scanline((u16)(g_world_y + SCREEN_HEIGHT));
-		} else if (vertical < 0) {
-			draw_scanline((u16)(g_world_y - 1u));
-		}
-
-		cpct_waitVSYNCStart();
-
-		if (direction)
-			scroll_horizontal(direction);
-		else if (vertical)
-			scroll_vertical(vertical);
+		scroll_view(direction, vertical);
 	}
 }
