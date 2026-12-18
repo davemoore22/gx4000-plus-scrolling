@@ -1,6 +1,6 @@
 /*
  * CPC Plus / GX4000 hardware scrolling demo
- * Stage 1: static, procedurally generated grid.
+ * Stage 2: continuous horizontal hardware scrolling.
  */
 
 #include <cpctelera.h>
@@ -15,6 +15,12 @@
 #define CELL_HEIGHT     16u
 
 #define VIDEO_BASE      0xC000u
+#define CRTC_BASE       0x3000u
+#define CRTC_RING_MASK  0x03FFu
+
+/* World position in CRTC characters, independent of the VRAM offset. */
+static u16 g_world_char = 0;
+static u8 g_delay = 0;
 
 /* Pen 0 is the outline, pens 1-14 are shades and pen 15 is the highlight. */
 static const u16 g_palette[16] = {
@@ -98,6 +104,98 @@ static void draw_grid(void)
     }
 }
 
+/* Draw one four-pixel-wide CRTC character column into the circular buffer.
+ * One character occupies two bytes on each of the eight raster banks.
+ */
+static void draw_column(u16 world_char)
+{
+    u16 world_x = (u16)(world_char << 1);
+    u16 slot = world_char & CRTC_RING_MASK;
+    u8 row;
+    u8 hi0 = grid_byte(world_x, 1u);
+    u8 hi1 = grid_byte((u16)(world_x + 1u), 1u);
+
+    for (row = 0; row < SCREEN_ROWS; ++row) {
+        u8 y = (u8)(row << 3);
+        u8 b0 = grid_byte(world_x, (u16)(y + 2u));
+        u8 b1 = grid_byte((u16)(world_x + 1u), (u16)(y + 2u));
+        u16 addr = VIDEO_BASE + (slot << 1);
+        u8 raster = 0;
+        u8 *dst;
+
+        /* The first two rasters of each sixteen-line cell are its edges. */
+        if (!(row & 1u)) {
+            dst = (u8 *)addr;
+            dst[0] = 0;
+            dst[1] = 0;
+            addr += 0x0800u;
+
+            dst = (u8 *)addr;
+            dst[0] = hi0;
+            dst[1] = hi1;
+            addr += 0x0800u;
+
+            raster = 2;
+        }
+
+        while (raster < 8u) {
+            dst = (u8 *)addr;
+            dst[0] = b0;
+            dst[1] = b1;
+            addr += 0x0800u;
+            ++raster;
+        }
+
+        slot = (slot + SCREEN_CHARS) & CRTC_RING_MASK;
+    }
+}
+
+/* The CRTC scrolls in four-pixel steps; SSCR delays the image to the right
+ * by 0-3 Mode 0 pixels. Together they provide signed one-pixel motion.
+ */
+static void scroll_horizontal(i8 direction)
+{
+    u8 coarse_changed = 0;
+
+    if (direction > 0) {
+        if (g_delay == 0u) {
+            ++g_world_char;
+            g_delay = 3u;
+            coarse_changed = 1;
+        } else {
+            --g_delay;
+        }
+    } else {
+        if (g_delay == 3u) {
+            --g_world_char;
+            g_delay = 0u;
+            coarse_changed = 1;
+        } else {
+            ++g_delay;
+        }
+    }
+
+    /* Commit the display registers at VSYNC, before drawing the new edge. */
+    if (coarse_changed) {
+        u16 start = CRTC_BASE | (g_world_char & CRTC_RING_MASK);
+        cpct_setCRTCReg(12, (u8)(start >> 8));
+        cpct_setCRTCReg(13, (u8)start);
+    }
+
+    cpct_asicPageConnect();
+    *ASIC_SSCR_ADRESS = (u8)(ASIC_SCROLL_HIDE_BORDER |
+                             (g_delay << 2));
+    cpct_asicPageDisconnect();
+
+    /* Update only the column entering the new CRTC window. */
+    if (coarse_changed) {
+        if (direction > 0)
+            draw_column((u16)(g_world_char + SCREEN_CHARS - 1u));
+        else
+            draw_column(g_world_char);
+    }
+}
+
 static void initialise(void)
 {
     u8 pen;
@@ -117,8 +215,8 @@ static void initialise(void)
     cpct_asicUnlock();
     cpct_asicPageConnect();
 
-    /* No fine scrolling or first-character masking in Stage 1. */
-    *ASIC_SSCR_ADRESS = 0;
+    /* Mask the first character throughout scrolling. */
+    *ASIC_SSCR_ADRESS = ASIC_SCROLL_HIDE_BORDER;
 
     /* Keep the display black while the initial grid is constructed. */
     for (pen = 0; pen < 16; ++pen)
@@ -141,7 +239,19 @@ void main(void)
     cpct_asicSetPalette(g_palette, 16);
     cpct_asicPageDisconnect();
 
-    /* Stage 1 deliberately stays static. */
-    while (1)
+    while (1) {
+        i8 direction = 0;
+
+        cpct_scanKeyboard_f();
+
+        if (cpct_isKeyPressed(Key_CursorRight))
+            ++direction;
+        if (cpct_isKeyPressed(Key_CursorLeft))
+            --direction;
+
         cpct_waitVSYNCStart();
+
+        if (direction)
+            scroll_horizontal(direction);
+    }
 }
