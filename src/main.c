@@ -120,14 +120,45 @@ static u16 ring_slot(u16 world_char, u16 world_y) {
  * The incoming row can be drawn before VSYNC, while it is still off-screen.
  */
 static void draw_scanline(u16 world_y) {
-	u16 world_x = (u16)(g_world_char << 1);
-	u16 slot = ring_slot(g_world_char, world_y) << 1;
-	u16 bank = VIDEO_BASE | ((u16)(world_y & 7u) << 11);
-	u8 x;
 
-	for (x = 0; x < SCREEN_BYTES; ++x) {
-		*((u8 *)(bank | slot)) = grid_byte((u16)(world_x + x), world_y);
-		slot = (slot + 1u) & 0x07FFu;
+	u16 world_char = g_world_char;
+	u16 slot = ring_slot(world_char, world_y) << 1;
+	u16 bank = VIDEO_BASE | ((u16)(world_y & 7u) << 11);
+
+	u8 local_y = (u8)(world_y & 15u);
+	u16 cell_y = world_y >> 4;
+
+	u8 solid = 0;
+	u8 edge = 0;
+	u8 column;
+
+	for (column = 0; column < SCREEN_CHARS; ++column) {
+
+		if (column == 0 || !(world_char & 1u)) {
+
+			if (local_y == 0) {
+				solid = 0;
+				edge = 0;
+			} else {
+				u8 pen = local_y == 1
+						 ? 15u
+						 : grid_pen((world_char &
+								    0x7FFFu) >>
+								    1,
+							   cell_y);
+
+				solid = cpct_px2byteM0(pen, pen);
+				edge = cpct_px2byteM0(0, pen);
+			}
+		}
+
+		u8 *dst = (u8 *)(bank | slot);
+
+		dst[0] = (world_char & 1u) ? solid : edge;
+		dst[1] = solid;
+
+		slot = (slot + 2u) & 0x07FFu;
+		++world_char;
 	}
 }
 
